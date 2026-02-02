@@ -1,79 +1,88 @@
-
 import fs from "node:fs";
 import Papa from "papaparse";
 import { sendSlackMessage } from "./slack.js";
 import { updateJob } from "./jobStore.js";
-import { getISOWeek, getMonth, getYear } from './weekInsights.js';
+import { getISOWeek, getMonth, getYear } from "./weekInsights.js";
 
 const REQUIRED_COLUMNS = [
   "patient_id",
-  "event_type", 
+  "event_type",
   "event_date",
   "department",
   "provider",
-  "notes"
+  "notes",
 ];
 
 const VALID_EVENT_TYPES = [
-  "admission", "discharge", "procedure", "lab_result", 
-  "consult", "transfer", "followup"
+  "admission",
+  "discharge",
+  "procedure",
+  "lab_result",
+  "consult",
+  "transfer",
+  "followup",
 ];
 
 function validateHeaderFields(fields) {
   if (!fields || fields.length === 0) {
     return "No header row found";
   }
-  
-  const normalizedFields = fields.map(f => f?.trim()?.toLowerCase() || "");
-  const missing = REQUIRED_COLUMNS.filter(col => 
-    !normalizedFields.includes(col.toLowerCase())
+
+  const normalizedFields = fields.map((f) => f?.trim()?.toLowerCase() || "");
+  const missing = REQUIRED_COLUMNS.filter(
+    (col) => !normalizedFields.includes(col.toLowerCase()),
   );
-  
+
   if (missing.length > 0) {
     return `Missing required columns: ${missing.join(", ")}`;
   }
-  
+
   return null;
 }
 
 function isValidISODate(dateStr) {
-  if (!dateStr || typeof dateStr !== 'string') return false;
-  
+  if (!dateStr || typeof dateStr !== "string") return false;
+
   // Check ISO format first (YYYY-MM-DD)
   const isoRegex = /^\d{4}-\d{2}-\d{2}$/;
   if (!isoRegex.test(dateStr)) return false;
-  
+
   const date = new Date(dateStr);
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(dateStr);
+  return (
+    !Number.isNaN(date.getTime()) && date.toISOString().startsWith(dateStr)
+  );
 }
 
 function validateRow(row, rowNumber) {
   const errors = [];
-  
+
   if (!row.patient_id || row.patient_id.trim() === "") {
     errors.push("Missing patient_id");
   }
-  
-  if (!row.event_type || !VALID_EVENT_TYPES.includes(row.event_type.toLowerCase().trim())) {
+
+  if (
+    !row.event_type ||
+    !VALID_EVENT_TYPES.includes(row.event_type.toLowerCase().trim())
+  ) {
     errors.push("Invalid or missing event_type");
   }
-  
+
   if (!row.event_date || !isValidISODate(row.event_date)) {
     errors.push("Invalid event_date format (use YYYY-MM-DD)");
   }
-  
+
   if (!row.department || row.department.trim() === "") {
     errors.push("Missing department");
   }
-  
+
   if (!row.provider || row.provider.trim() === "") {
     errors.push("Missing provider");
   }
-  
+
   return {
     isValid: errors.length === 0,
     errors,
-    rowNumber
+    rowNumber,
   };
 }
 
@@ -81,19 +90,20 @@ function validateRow(row, rowNumber) {
 
 function buildSummary(aggregates) {
   const sortedWeeks = Object.keys(aggregates.weekly || {})
-    .map(w => Number.parseInt(w, 10))
+    .map((w) => Number.parseInt(w, 10))
     .sort((a, b) => a - b)
     .slice(-8); // Last 8 weeks only
 
   let summary = `📊 Top Trends (${sortedWeeks.length} weeks):\n`;
-  
+
   sortedWeeks.forEach((w, i) => {
     const current = aggregates.weekly?.[w] || 0;
-    const prev = i > 0 ? (aggregates.weekly?.[sortedWeeks[i - 1]] || 0) : 0;
-    const change = prev > 0 ? (((current - prev) / prev) * 100).toFixed(1) : "N/A";
+    const prev = i > 0 ? aggregates.weekly?.[sortedWeeks[i - 1]] || 0 : 0;
+    const change =
+      prev > 0 ? (((current - prev) / prev) * 100).toFixed(1) : "N/A";
     summary += `Week ${w}: ${current} (${change}%)\n`;
   });
-  
+
   return summary;
 }
 
@@ -101,14 +111,14 @@ export async function processCSVStream(filePath, jobId) {
   let rowCount = 0;
   let validRows = 0;
   let validationErrors = 0;
-  
+
   //  MULTI-TIMEFRAME AGGREGATES
   const aggregates = {
     weekly: {},
     monthly: {},
-    yearly: {}
+    yearly: {},
   };
-  
+
   const lastUpdate = { time: Date.now() };
   let headersValidated = false;
 
@@ -129,10 +139,10 @@ export async function processCSVStream(filePath, jobId) {
       skipEmptyLines: true,
       trimHeaders: true,
       dynamicTyping: false,
-      
+
       step: (result, parser) => {
         rowCount++;
-        
+
         //  HEADER VALIDATION (first row only)
         if (!headersValidated && result.meta?.fields) {
           const headerError = validateHeaderFields(result.meta.fields);
@@ -141,7 +151,7 @@ export async function processCSVStream(filePath, jobId) {
               status: "error",
               message: `CSV Header Error: ${headerError}`,
               rowsProcessed: 0,
-              errors: 1
+              errors: 1,
             });
             sendSlackMessage(`❌ CSV Header Error: ${headerError}`);
             parser.abort();
@@ -149,7 +159,7 @@ export async function processCSVStream(filePath, jobId) {
           }
           headersValidated = true;
           updateJob(jobId, {
-            message: "Headers validated. Processing rows..."
+            message: "Headers validated. Processing rows...",
           });
         }
 
@@ -162,22 +172,21 @@ export async function processCSVStream(filePath, jobId) {
         const validation = validateRow(result.data, rowCount);
         if (validation.isValid) {
           validRows++;
-          
+
           try {
             const eventDate = new Date(result.data.event_date);
-            
+
             // Weekly aggregation
             const week = getISOWeek(eventDate);
             aggregates.weekly[week] = (aggregates.weekly[week] || 0) + 1;
-            
+
             // Monthly aggregation
             const month = getMonth(eventDate);
             aggregates.monthly[month] = (aggregates.monthly[month] || 0) + 1;
-            
+
             // Yearly aggregation
             const year = getYear(eventDate);
             aggregates.yearly[year] = (aggregates.yearly[year] || 0) + 1;
-            
           } catch (dateError) {
             validationErrors++;
           }
@@ -197,7 +206,7 @@ export async function processCSVStream(filePath, jobId) {
               .sort((a, b) => a.period - b.period),
             yearly: Object.entries(aggregates.yearly)
               .map(([period, count]) => ({ period: Number(period), count }))
-              .sort((a, b) => a.period - b.period)
+              .sort((a, b) => a.period - b.period),
           };
 
           updateJob(jobId, {
@@ -205,13 +214,13 @@ export async function processCSVStream(filePath, jobId) {
             errors: validationErrors,
             validRows,
             message: `Processing… ${rowCount} rows (${validRows} valid, ${validationErrors} errors)`,
-            aggregates: allAggregates
+            aggregates: allAggregates,
           });
 
           sendSlackMessage(
-            `📊 Live Update: ${rowCount} rows processed (${validRows} valid, ${validationErrors} errors)`
+            `📊 Live Update: ${rowCount} rows processed (${validRows} valid, ${validationErrors} errors)`,
           );
-          
+
           lastUpdate.time = now;
         }
       },
@@ -223,7 +232,7 @@ export async function processCSVStream(filePath, jobId) {
             status: "error",
             message: "No rows found in CSV file.",
             rowsProcessed: 0,
-            errors: 1
+            errors: 1,
           });
           await sendSlackMessage("❌ No rows found in CSV file.");
           return resolve();
@@ -234,44 +243,51 @@ export async function processCSVStream(filePath, jobId) {
             status: "error",
             message: "No valid rows found. Check your CSV format.",
             rowsProcessed: rowCount,
-            errors: validationErrors
+            errors: validationErrors,
           });
           await sendSlackMessage("❌ No valid rows found after validation.");
           return resolve();
         }
+        try {
+          // Build final summary
+          const summary = buildSummary(aggregates);
 
-        // Build final summary
-        const summary = buildSummary(aggregates);
-        
-        const finalAggregates = {
-          weekly: Object.entries(aggregates.weekly)
-            .map(([period, count]) => ({ period: Number(period), count }))
-            .sort((a, b) => a.period - b.period),
-          monthly: Object.entries(aggregates.monthly)
-            .map(([period, count]) => ({ period: Number(period), count }))
-            .sort((a, b) => a.period - b.period),
-          yearly: Object.entries(aggregates.yearly)
-            .map(([period, count]) => ({ period: Number(period), count }))
-            .sort((a, b) => a.period - b.period)
-        };
+          const finalAggregates = {
+            weekly: Object.entries(aggregates.weekly)
+              .map(([period, count]) => ({ period: Number(period), count }))
+              .sort((a, b) => a.period - b.period),
+            monthly: Object.entries(aggregates.monthly)
+              .map(([period, count]) => ({ period: Number(period), count }))
+              .sort((a, b) => a.period - b.period),
+            yearly: Object.entries(aggregates.yearly)
+              .map(([period, count]) => ({ period: Number(period), count }))
+              .sort((a, b) => a.period - b.period),
+          };
 
-        await sendSlackMessage(
-          ` Processing complete!\n` +
-          `📈 ${rowCount} total rows | ${validRows} valid | ${validationErrors} errors\n` +
-          `${summary}`
-        );
+          await sendSlackMessage(
+            ` Processing complete!\n` +
+              `📈 ${rowCount} total rows | ${validRows} valid | ${validationErrors} errors\n` +
+              `${summary}`,
+          );
 
-        updateJob(jobId, {
-          status: "finished",
-          rowsProcessed: rowCount,
-          errors: validationErrors,
-          validRows,
-          finishedAt: new Date().toISOString(),
-          message: `Completed: ${validRows}/${rowCount} rows valid (${((validRows/rowCount)*100).toFixed(1)}%)`,
-          aggregates: finalAggregates
-        });
+          updateJob(jobId, {
+            status: "finished",
+            rowsProcessed: rowCount,
+            errors: validationErrors,
+            validRows,
+            finishedAt: new Date().toISOString(),
+            message: `Completed: ${validRows}/${rowCount} rows valid (${((validRows / rowCount) * 100).toFixed(1)}%)`,
+            aggregates: finalAggregates,
+          });
 
-        resolve({ validRows, totalRows: rowCount, errors: validationErrors });
+          // Delete File (after processing)
+          fs.unlinkSync(filePath);
+
+          resolve({ validRows, totalRows: rowCount, errors: validationErrors });
+        } catch (unlinkError) {
+          console.error(` Failed to delete ${filePath}:`, unlinkError);
+          resolve({ validRows, totalRows: rowCount, errors: validationErrors });
+        }
       },
 
       error: async (error) => {
@@ -280,13 +296,11 @@ export async function processCSVStream(filePath, jobId) {
           status: "error",
           message: errorMsg,
           rowsProcessed: rowCount,
-          errors: 1
+          errors: 1,
         });
         await sendSlackMessage(`❌ ${errorMsg}`);
         reject(error);
-      }
+      },
     });
   });
 }
-
-

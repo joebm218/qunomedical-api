@@ -10,7 +10,7 @@ const upload = multer({ dest: "uploads/" });
 router.post("/upload", apiKeyAuth, upload.single("file"), async (req, res) => {
   const job = createJob();
   res.json({ jobId: job.id });
-  processCSVStream(req.file.path, job.id).catch(console.error);
+  await processCSVStream(req.file.path, job.id).catch(console.error);
 });
 
 router.get("/status/:jobId", apiKeyAuth, (req, res) => {
